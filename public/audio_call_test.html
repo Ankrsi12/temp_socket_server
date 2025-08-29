@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Audio Call Demo</title>
+  <script src="https://cdn.socket.io/4.7.5/socket.io.min.js"></script>
+</head>
+<body>
+  <h1>🎤 Audio Call Demo</h1>
+
+  <label>Your ID: <input id="myId" placeholder="e.g. 919836834245" /></label><br><br>
+  <label>Call To: <input id="targetId" placeholder="e.g. 919831624339" /></label><br><br>
+
+  <button id="registerBtn">Register</button>
+  <button id="callBtn">Call</button>
+  <button id="pickBtn" disabled>Pick Call</button>
+  <button id="endBtn">End Call</button>
+
+  <pre id="logs"></pre>
+
+  <audio id="remoteAudio" autoplay></audio>
+
+  <script>
+    const socket = io("https://mailman-buy-insurance-bolt.trycloudflare.com");
+    const logEl = document.getElementById("logs");
+    const myIdEl = document.getElementById("myId");
+    const targetIdEl = document.getElementById("targetId");
+    const remoteAudio = document.getElementById("remoteAudio");
+
+    let localStream;
+    let peerConnection;
+    let currentCallId;
+    let pendingOffer = null;
+    let pendingFrom = null;
+
+    function log(msg) {
+      console.log(msg);
+      logEl.textContent += msg + "\n";
+    }
+
+    // Register user
+    document.getElementById("registerBtn").onclick = async () => {
+      const myId = myIdEl.value.trim();
+      if (!myId) return alert("Enter your ID first");
+      socket.emit("registerUser", { senderId: myId });
+      log("Registered as " + myId);
+
+      // Get microphone permission
+      localStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      log("Microphone ready");
+    };
+
+    // Create peer connection
+    function createPeerConnection(to) {
+      peerConnection = new RTCPeerConnection();
+
+      // Add microphone track
+      localStream.getTracks().forEach(track => {
+        peerConnection.addTrack(track, localStream);
+      });
+
+      // Play remote audio
+      peerConnection.ontrack = (event) => {
+        remoteAudio.srcObject = event.streams[0];
+      };
+
+      // Send ICE candidates
+      peerConnection.onicecandidate = (event) => {
+        if (event.candidate) {
+          socket.emit("call:ice-candidate", {
+            callId: currentCallId,
+            from: myIdEl.value,
+            to,
+            candidate: event.candidate,
+          });
+        }
+      };
+
+      return peerConnection;
+    }
+
+    // Start call
+    document.getElementById("callBtn").onclick = async () => {
+      const from = myIdEl.value.trim();
+      const to = targetIdEl.value.trim();
+      if (!from || !to) return alert("Enter both IDs");
+
+      createPeerConnection(to);
+
+      const offer = await peerConnection.createOffer();
+      await peerConnection.setLocalDescription(offer);
+
+      socket.emit("call:offer", { from, to, offer });
+      log("Calling " + to);
+    };
+
+    // Pick Call button
+    document.getElementById("pickBtn").onclick = async () => {
+      if (!pendingOffer || !pendingFrom) return;
+
+      log("Picking call from " + pendingFrom);
+      currentCallId = pendingOffer.callId;
+
+      createPeerConnection(pendingFrom);
+      await peerConnection.setRemoteDescription(new RTCSessionDescription(pendingOffer.offer));
+      const answer = await peerConnection.createAnswer();
+      await peerConnection.setLocalDescription(answer);
+
+      socket.emit("call:answer", {
+        from: myIdEl.value,
+        to: pendingFrom,
+        answer,
+      });
+
+      log("Call picked with " + pendingFrom);
+      document.getElementById("pickBtn").disabled = true;
+      pendingOffer = null;
+      pendingFrom = null;
+    };
+
+    // End call
+    document.getElementById("endBtn").onclick = () => {
+      if (peerConnection) {
+        peerConnection.close();
+        peerConnection = null;
+      }
+      socket.emit("call:end", { callId: currentCallId, from: myIdEl.value, to: targetIdEl.value });
+      log("Call ended");
+    };
+
+    // Incoming call
+    socket.on("call:incoming", ({ callId, from, offer }) => {
+      log("Incoming call from " + from);
+      pendingOffer = { callId, offer };
+      pendingFrom = from;
+      document.getElementById("pickBtn").disabled = false; // enable pick button
+    });
+
+    // Handle answer
+    socket.on("call:answer", async ({ from, answer }) => {
+      log("Got answer from " + from);
+      await peerConnection.setRemoteDescription(new RTCSessionDescription(answer));
+    });
+
+    // Handle ICE candidates
+    socket.on("call:ice-candidate", async ({ candidate }) => {
+      try {
+        await peerConnection.addIceCandidate(new RTCIceCandidate(candidate));
+      } catch (e) {
+        console.error("Error adding ICE candidate", e);
+      }
+    });
+
+    // Call ended
+    socket.on("call:ended", ({ from }) => {
+      log("Call ended by " + from);
+      if (peerConnection) {
+        peerConnection.close();
+        peerConnection = null;
+      }
+    });
+  </script>
+</body>
+</html>
